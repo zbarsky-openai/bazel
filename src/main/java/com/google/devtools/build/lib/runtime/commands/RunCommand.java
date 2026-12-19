@@ -1012,28 +1012,28 @@ public class RunCommand implements BlazeCommand {
       return workingDir;
     }
 
+    try {
+      runfilesTreeUpdater.updateRunfiles(
+          runfilesSupport.getRunfilesTreeArtifact(), runfilesSupport.getRunfilesTree());
+    } catch (ExecException | IOException e) {
+      throw new RunfilesException(
+          "Failed to create runfiles symlinks: " + e.getMessage(),
+          Code.RUNFILES_SYMLINKS_CREATION_FAILURE,
+          e);
+    }
+
     // Always create runfiles directory and the workspace-named directory underneath, even if we
     // run with --enable_runfiles=no (which is the default on Windows as of 2020-01-24).
     // If the binary we run is in fact a test, it will expect to be able to chdir into the runfiles
     // directory. See https://github.com/bazelbuild/bazel/issues/10621
     try {
-      runfilesSupport
-          .getRunfilesDirectory()
-          .getRelative(runfilesSupport.getRunfilesTree().getWorkspaceName())
-          .createDirectoryAndParents();
+      runfilesTreeUpdater.ensureWorkspaceDirectory(
+          runfilesSupport.getRunfilesTreeArtifact(),
+          runfilesSupport.getRunfilesTree().getWorkspaceName());
     } catch (IOException e) {
       throw new RunfilesException(
           "Failed to create runfiles directories: " + e.getMessage(),
           Code.RUNFILES_DIRECTORIES_CREATION_FAILURE,
-          e);
-    }
-
-    try {
-      runfilesTreeUpdater.updateRunfiles(ImmutableList.of(runfilesSupport.getRunfilesTree()));
-    } catch (ExecException | IOException e) {
-      throw new RunfilesException(
-          "Failed to create runfiles symlinks: " + e.getMessage(),
-          Code.RUNFILES_SYMLINKS_CREATION_FAILURE,
           e);
     }
     return workingDir;

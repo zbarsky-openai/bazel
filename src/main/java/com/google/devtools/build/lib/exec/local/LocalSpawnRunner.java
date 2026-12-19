@@ -31,7 +31,6 @@ import com.google.devtools.build.lib.actions.ExecException;
 import com.google.devtools.build.lib.actions.ResourceManager;
 import com.google.devtools.build.lib.actions.ResourceManager.ResourceHandle;
 import com.google.devtools.build.lib.actions.ResourceManager.ResourcePriority;
-import com.google.devtools.build.lib.actions.RunfilesTree;
 import com.google.devtools.build.lib.actions.Spawn;
 import com.google.devtools.build.lib.actions.SpawnMetrics;
 import com.google.devtools.build.lib.actions.SpawnResult;
@@ -339,19 +338,21 @@ public class LocalSpawnRunner implements SpawnRunner {
 
       spawnMetrics.setInputFiles(spawn.getInputFiles().memoizedFlattenAndGetSize());
       Stopwatch setupTimeStopwatch = Stopwatch.createStarted();
-      List<RunfilesTree> runfilesTrees = new ArrayList<>();
+      List<Artifact> runfilesTrees = new ArrayList<>();
 
       for (ActionInput input : spawn.getInputFiles().toList()) {
         if (input instanceof VirtualActionInput virtualActionInput) {
           virtualActionInput.atomicallyWriteRelativeTo(execRoot);
-        } else if ((input instanceof Artifact) && ((Artifact) input).isRunfilesTree()) {
-          runfilesTrees.add(
-              context.getInputMetadataProvider().getRunfilesMetadata(input).getRunfilesTree());
+        } else if (input instanceof Artifact artifact && artifact.isRunfilesTree()) {
+          runfilesTrees.add(artifact);
         }
       }
 
       try (var s = Profiler.instance().profile("updateRunfiles")) {
-        runfilesTreeUpdater.updateRunfiles(runfilesTrees);
+        for (Artifact tree : runfilesTrees) {
+          runfilesTreeUpdater.updateRunfiles(
+              tree, context.getInputMetadataProvider().getRunfilesMetadata(tree).getRunfilesTree());
+        }
       }
 
       stepLog(INFO, "running locally");
