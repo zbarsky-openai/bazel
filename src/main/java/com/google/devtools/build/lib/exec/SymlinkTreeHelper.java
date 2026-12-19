@@ -221,7 +221,7 @@ public final class SymlinkTreeHelper {
     }
 
     void syncTreeRecursively(Path at, TargetPathFunction<T> targetPathFn) throws IOException {
-      FileStatus stat = at.statIfFound(Symlinks.FOLLOW);
+      FileStatus stat = at.statIfFound(Symlinks.NOFOLLOW);
       if (stat == null) {
         at.createDirectoryAndParents();
       } else if (!stat.isDirectory()) {

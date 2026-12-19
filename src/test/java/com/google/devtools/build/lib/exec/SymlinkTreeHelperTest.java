@@ -80,6 +80,31 @@ public final class SymlinkTreeHelperTest {
   }
 
   @Test
+  public void overlappingRunfiles_doNotModifyDirectoryInput() throws Exception {
+    Artifact bundle = ActionsTestUtil.createArtifact(outputRoot, "bundle");
+    bundle.getPath().createDirectory();
+    Path keep = bundle.getPath().getChild("keep");
+    FileSystemUtils.writeContent(keep, UTF_8, "keep me");
+    Artifact data = ActionsTestUtil.createArtifact(outputRoot, "data");
+    FileSystemUtils.writeContent(data.getPath(), UTF_8, "payload");
+    Path tree = execRoot.getChild("test.runfiles");
+    var helper =
+        new SymlinkTreeHelper(
+            execRoot.getChild("test.runfiles_manifest"),
+            tree.getChild("MANIFEST"),
+            tree,
+            WORKSPACE_NAME);
+
+    helper.createRunfilesSymlinks(
+        Map.of(PathFragment.create("bundle"), bundle, PathFragment.create("bundle/data"), data));
+
+    assertThat(FileSystemUtils.readContent(keep, UTF_8)).isEqualTo("keep me");
+    assertThat(bundle.getPath().getChild("data").exists()).isFalse();
+    assertThat(FileSystemUtils.readContent(tree.getRelative("bundle/data"), UTF_8))
+        .isEqualTo("payload");
+  }
+
+  @Test
   public void createSymlinks(@TestParameter TreeType treeType, @TestParameter boolean replace)
       throws Exception {
     Path treeRoot = execRoot.getRelative("foo.runfiles");
