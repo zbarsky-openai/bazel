@@ -51,11 +51,11 @@ import javax.annotation.Nullable;
  *   <li>0 rdeps: empty {@link ImmutableList}
  *   <li>1 rdep: bare {@link SkyKey}
  *   <li>2-4 rdeps: {@code SkyKey[]} (no nulls)
- *   <li>5+ rdeps: an {@link ArrayList}
+ *   <li>5+ rdeps: an {@link ArrayList}, switching to {@link ChunkedDeps} for high-fanout nodes
  * </ul>
  *
- * This strategy saves memory in the common case of few reverse deps while still supporting constant
- * time additions for nodes with many rdeps by dynamically switching to an {@link ArrayList}.
+ * This strategy saves memory in the common case of few reverse deps while still supporting
+ * amortized constant time additions.
  */
 abstract class ReverseDepsUtility {
 
@@ -98,6 +98,9 @@ abstract class ReverseDepsUtility {
 
   @SuppressWarnings("unchecked")
   private static List<SkyKey> multipleAsList(Object raw) {
+    if (raw instanceof ChunkedDeps deps) {
+      return Arrays.asList(deps.expand(new SkyKey[deps.size()]));
+    }
     return raw instanceof SkyKey[] ? Arrays.asList((SkyKey[]) raw) : (List<SkyKey>) raw;
   }
 
@@ -108,7 +111,7 @@ abstract class ReverseDepsUtility {
     if (raw instanceof SkyKey[]) {
       return ((SkyKey[]) raw).length;
     }
-    return ((List<?>) raw).size();
+    return raw instanceof ChunkedDeps deps ? deps.size() : ((List<?>) raw).size();
   }
 
   @SuppressWarnings("unchecked") // Cast to List<SkyKey>.
@@ -133,8 +136,14 @@ abstract class ReverseDepsUtility {
       Collections.addAll(newList, (SkyKey[]) raw);
       newList.add(newReverseDep);
       entry.setReverseDepsForReverseDepsUtil(newList);
+    } else if (raw instanceof ChunkedDeps deps) {
+      deps.add(newReverseDep);
     } else {
-      ((List<SkyKey>) raw).add(newReverseDep);
+      var deps = (List<SkyKey>) raw;
+      deps.add(newReverseDep);
+      if (newSize == ChunkedDeps.MIN_DEPS) {
+        entry.setReverseDepsForReverseDepsUtil(new ChunkedDeps(deps));
+      }
     }
   }
 
@@ -385,6 +394,8 @@ abstract class ReverseDepsUtility {
       entry.setReverseDepsForReverseDepsUtil(Iterables.getOnlyElement(reverseDeps));
     } else if (reverseDeps.size() <= 4) {
       entry.setReverseDepsForReverseDepsUtil(reverseDeps.toArray(SkyKey[]::new));
+    } else if (reverseDeps.size() >= ChunkedDeps.MIN_DEPS) {
+      entry.setReverseDepsForReverseDepsUtil(new ChunkedDeps(reverseDeps));
     } else {
       entry.setReverseDepsForReverseDepsUtil(new ArrayList<>(reverseDeps));
     }

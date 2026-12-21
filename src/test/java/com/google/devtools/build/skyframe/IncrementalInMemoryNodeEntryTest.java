@@ -1045,4 +1045,132 @@ public class IncrementalInMemoryNodeEntryTest extends InMemoryNodeEntryTest<IntV
       assertThat(entry.getVersion()).isEqualTo(initialVersion); // Change pruning.
     }
   }
+
+  @Test
+  public void highFanOutNodes_independentInvalidationAndAppend() throws Exception {
+    InMemoryNodeEntry a = createEntry();
+    InMemoryNodeEntry b = createEntry();
+    a.addReverseDepAndCheckIfDone(null);
+    b.addReverseDepAndCheckIfDone(null);
+    a.markRebuilding();
+    b.markRebuilding();
+    setValue(a, new IntegerValue(0), /* errorInfo= */ null, initialVersion);
+
+    List<SkyKey> parents = new ArrayList<>();
+    for (int i = 0; i < 2048; i++) {
+      SkyKey parent = key("parent" + i);
+      parents.add(parent);
+      // Append to a done node and an evaluating node to exercise both consolidation paths.
+      a.addReverseDepAndCheckIfDone(parent);
+      b.addReverseDepAndCheckIfDone(parent);
+    }
+    setValue(b, new IntegerValue(0), /* errorInfo= */ null, initialVersion);
+
+    SkyKey extra = key("late-parent");
+    a.addReverseDepAndCheckIfDone(extra);
+    a.removeReverseDep(parents.getFirst());
+    List<SkyKey> expected = new ArrayList<>(parents.subList(1, parents.size()));
+    expected.add(extra);
+    assertThat(a.markDirty(DirtyType.CHANGE).getReverseDepsUnsafe())
+        .containsExactlyElementsIn(expected);
+    assertThat(b.markDirty(DirtyType.CHANGE).getReverseDepsUnsafe())
+        .containsExactlyElementsIn(parents);
+  }
+
+  private record CollidingKey(int id) implements SkyKey {
+    @Override
+    public SkyFunctionName functionName() {
+      return SkyFunctionName.FOR_TESTING;
+    }
+
+    @Override
+    public int hashCode() {
+      return id / 2;
+    }
+  }
+
+  @Test
+  public void highFanOutNodes_preserveParentsOnHashCollision() throws Exception {
+    List<SkyKey> first = new ArrayList<>();
+    List<SkyKey> equalKeys = new ArrayList<>();
+    for (int i = 0; i < 2048; i++) {
+      first.add(new CollidingKey(i));
+      equalKeys.add(new CollidingKey(i));
+    }
+    var parents = List.of(first, first, equalKeys, first);
+    List<InMemoryNodeEntry> entries = new ArrayList<>();
+    for (var keys : parents) {
+      InMemoryNodeEntry entry = createEntry();
+      entries.add(entry);
+      entry.addReverseDepAndCheckIfDone(null);
+      entry.markRebuilding();
+      setValue(entry, new IntegerValue(0), /* errorInfo= */ null, initialVersion);
+      for (SkyKey parent : keys) {
+        entry.addReverseDepAndCheckIfDone(parent);
+      }
+    }
+
+    for (int i = 0; i < entries.size(); i++) {
+      var actual = entries.get(i).getReverseDepsForDoneEntry();
+      assertThat(actual).hasSize(first.size());
+      for (SkyKey dep : actual) {
+        assertThat(dep).isSameInstanceAs(parents.get(i).get(((CollidingKey) dep).id()));
+      }
+    }
+  }
+
+  @Test
+  public void overlappingDependencies_keepGroupsThroughDirtyCheck() throws Exception {
+    List<SkyKey> shared = new ArrayList<>();
+    for (int i = 0; i < 4096; i++) {
+      shared.add(key("dep" + i));
+    }
+
+    InMemoryNodeEntry first = createEntry();
+    finishWithGroups(first, List.of(shared));
+
+    InMemoryNodeEntry copy = createEntry();
+    finishWithGroups(copy, List.of(shared));
+
+    // Split the same keys across different groups in a second node, adding a singleton.
+    var groups =
+        List.of(
+            shared.subList(0, 2048),
+            List.of(key("only-in-second")),
+            shared.subList(2048, shared.size()));
+    InMemoryNodeEntry second = createEntry();
+    finishWithGroups(second, groups);
+    assertThat(second.getDirectDeps())
+        .containsExactlyElementsIn(groups.stream().flatMap(List::stream).toList())
+        .inOrder();
+    assertThat(GroupedDeps.decompress(second.getCompressedDirectDepsForDoneEntry()))
+        .containsExactlyElementsIn(groups)
+        .inOrder();
+
+    second.markDirty(DirtyType.DIRTY);
+    second.addReverseDepAndCheckIfDone(null);
+    for (List<SkyKey> group : groups) {
+      assertThat(second.getNextDirtyDirectDeps()).containsExactlyElementsIn(group).inOrder();
+      second.addTemporaryDirectDepGroup(group);
+      for (SkyKey dep : group) {
+        second.signalDep(initialVersion, dep);
+      }
+    }
+    second.markClean();
+    assertThat(copy.getDirectDeps()).containsExactlyElementsIn(shared).inOrder();
+    assertThat(first.getDirectDeps()).containsExactlyElementsIn(shared).inOrder();
+  }
+
+  private void finishWithGroups(InMemoryNodeEntry entry, List<List<SkyKey>> groups)
+      throws InterruptedException {
+    entry.addReverseDepAndCheckIfDone(null);
+    entry.markRebuilding();
+    for (List<SkyKey> group : groups) {
+      entry.addTemporaryDirectDepGroup(group);
+      for (SkyKey dep : group) {
+        entry.signalDep(initialVersion, dep);
+      }
+    }
+    setValue(entry, new IntegerValue(0), /* errorInfo= */ null, initialVersion);
+  }
 }

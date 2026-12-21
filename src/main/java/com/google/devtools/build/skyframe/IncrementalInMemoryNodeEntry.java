@@ -43,8 +43,8 @@ public class IncrementalInMemoryNodeEntry extends AbstractInMemoryNodeEntry<Dirt
    * requested them that way. It contains either the in-progress direct deps, stored as a {@link
    * GroupedDeps} (constructed via {@link GroupedDeps.WithHashSet} if {@code
    * key.supportsPartialReevaluation()}) before the node is finished building, or the full direct
-   * deps, compressed in a memory-efficient way (via {@link GroupedDeps#compress}), after the node
-   * is done.
+   * deps, compressed in a memory-efficient way (via {@link GroupedDeps#compress} and, for large
+   * sets, {@link ChunkedDeps}), after the node is done.
    *
    * <p>It is initialized lazily in getTemporaryDirectDeps() to save a little memory.
    */
@@ -119,14 +119,19 @@ public class IncrementalInMemoryNodeEntry extends AbstractInMemoryNodeEntry<Dirt
 
   @Override
   public final boolean hasAtLeastOneDep() {
-    return !GroupedDeps.isEmpty(getCompressedDirectDepsForDoneEntry());
+    return storedDoneDeps() != GroupedDeps.EMPTY_COMPRESSED;
   }
 
   @Override
-  public final synchronized @GroupedDeps.Compressed Object getCompressedDirectDepsForDoneEntry() {
+  public final @GroupedDeps.Compressed Object getCompressedDirectDepsForDoneEntry() {
+    Object deps = storedDoneDeps();
+    return GroupedDeps.castAsCompressed(
+        deps instanceof ChunkedDeps chunks ? chunks.expand(new Object[chunks.size()]) : deps);
+  }
+
+  private synchronized Object storedDoneDeps() {
     checkState(isDone(), "no deps until done. NodeEntry: %s", this);
-    checkNotNull(directDeps, "deps can't be null: %s", this);
-    return GroupedDeps.castAsCompressed(directDeps);
+    return checkNotNull(directDeps, "deps can't be null: %s", this);
   }
 
   /**
@@ -140,7 +145,11 @@ public class IncrementalInMemoryNodeEntry extends AbstractInMemoryNodeEntry<Dirt
 
   protected final synchronized Set<SkyKey> setStateFinishedAndReturnReverseDepsToSignal() {
     Set<SkyKey> reverseDepsToSignal = ReverseDepsUtility.consolidateDataAndReturnNewElements(this);
-    directDeps = getTemporaryDirectDeps().compress();
+    Object deps = getTemporaryDirectDeps().compress();
+    directDeps =
+        deps instanceof Object[] array && array.length >= ChunkedDeps.MIN_DEPS
+            ? ChunkedDeps.packDirectDeps(array)
+            : deps;
     markDone();
     return reverseDepsToSignal;
   }
