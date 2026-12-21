@@ -111,7 +111,8 @@ public final class RunfilesTreeAction extends AbstractAction implements RichData
         }
       }
       if (count != 0) {
-        blocks.add(new Block(files == null ? part.files() : files.build(), values.build()));
+        order.appendPrivate(
+            blocks, new Block(files == null ? part.files() : files.build(), values.build()));
       }
     }
 

@@ -19,6 +19,8 @@ import static java.util.Objects.requireNonNull;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.hash.Hashing;
+import com.google.devtools.build.lib.actions.RunfilesFiles.Block;
+import com.google.devtools.build.lib.actions.RunfilesInputOrder.PrivateRuns;
 import com.google.devtools.build.lib.actions.util.ActionsTestUtil;
 import com.google.devtools.build.lib.analysis.Runfiles;
 import com.google.devtools.build.lib.analysis.RunfilesSupport;
@@ -172,6 +174,66 @@ public final class RunfilesTreeActionTest {
     assertThat(updated.metadata().getFirst()).isSameInstanceAs(renewed);
     assertThat(updated.files()).isSameInstanceAs(block.files());
     assertThat(block.metadata().getFirst()).isSameInstanceAs(values.getFirst());
+  }
+
+  private Block run(int start, int end) {
+    var inputs = ImmutableList.copyOf(files.subList(start, end));
+    return new Block(
+        inputs,
+        inputs.stream().map(original::getInputMetadata).collect(ImmutableList.toImmutableList()));
+  }
+
+  private static ImmutableList<Block> append(PrivateRuns cache, Block run) {
+    var out = ImmutableList.<Block>builder();
+    cache.append(out, run);
+    return out.build();
+  }
+
+  @Test
+  public void sharesOverlapBetweenPrivateRunsAtDifferentOffsets() {
+    var cache = new PrivateRuns();
+    var firstRun = run(100, 800);
+    assertThat(append(cache, firstRun)).containsExactly(firstRun);
+
+    assertThat(append(cache, run(100, 800)).getFirst()).isSameInstanceAs(firstRun);
+
+    var second = append(cache, run(0, 700));
+    assertThat(second.getFirst()).isEqualTo(run(0, 100));
+    var shared = second.getLast();
+    assertThat(shared).isEqualTo(run(100, 700));
+    // A sublist view would also retain the neighboring files and leases.
+    assertThat(ImmutableList.copyOf(shared.files())).isSameInstanceAs(shared.files());
+    assertThat(ImmutableList.copyOf(shared.metadata())).isSameInstanceAs(shared.metadata());
+
+    var third = append(cache, run(50, 900));
+    assertThat(new RunfilesFiles(third).forSerialization()).isEqualTo(run(50, 900));
+    assertThat(third.get(1)).isSameInstanceAs(shared);
+  }
+
+  private static Block afterEqualRun(Block prior, Block edited) {
+    assertThat(edited).isEqualTo(prior);
+    var cache = new PrivateRuns();
+    append(cache, prior);
+    var result = new RunfilesFiles(append(cache, edited)).forSerialization();
+    assertThat(result).isEqualTo(edited);
+    return result;
+  }
+
+  @Test
+  public void privateRunsDontSubstituteAnEqualFileOrAnEqualLease() {
+    var initial = run(0, COUNT);
+    var replacement = file(name(300));
+    var inputs = new ArrayList<>(files);
+    inputs.set(300, replacement);
+    var changedFile = new Block(ImmutableList.copyOf(inputs), initial.metadata());
+    assertThat(afterEqualRun(initial, changedFile).files().get(300)).isSameInstanceAs(replacement);
+
+    var renewed = metadata(400);
+    renewed.setExpirationTime(Instant.ofEpochSecond(2));
+    var values = new ArrayList<>(initial.metadata());
+    values.set(400, renewed);
+    var changedLease = new Block(files, ImmutableList.copyOf(values));
+    assertThat(afterEqualRun(initial, changedLease).metadata().get(400)).isSameInstanceAs(renewed);
   }
 
   @Test

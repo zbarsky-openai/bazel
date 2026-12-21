@@ -38,6 +38,12 @@ final class RunfilesFiles {
       checkArgument(files.size() == metadata.size());
     }
 
+    Block copyRange(int start, int end) {
+      return new Block(
+          ImmutableList.copyOf(files.subList(start, end)),
+          ImmutableList.copyOf(metadata.subList(start, end)));
+    }
+
     Artifact first() {
       return files.getFirst();
     }
@@ -148,10 +154,7 @@ final class RunfilesFiles {
       var result = ImmutableList.<Block>builderWithExpectedSize((size - 1) / BLOCK_SIZE + 1);
       for (int i = 0; i < size; ) {
         int end = i + Math.min(BLOCK_SIZE, size - i);
-        result.add(
-            new Block(
-                ImmutableList.copyOf(flat.files.subList(i, end)),
-                ImmutableList.copyOf(flat.metadata.subList(i, end))));
+        result.add(flat.copyRange(i, end));
         i = end;
       }
       blocks = result.build();

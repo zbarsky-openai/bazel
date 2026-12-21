@@ -81,6 +81,109 @@ record RunfilesInputOrder(ImmutableList<SortedInputs> parts, @Nullable Sample re
     return new RunfilesInputOrder(ImmutableList.of(new PrivateInputs(sorted)), sample);
   }
 
+  void appendPrivate(ImmutableList.Builder<Block> out, Block run) {
+    // Only look for more overlap after reusing another tree's order. A full sort must stay
+    // flat so a subsequent tree can split it at fixed strides and look up inputs by rank.
+    if (parts.size() == 1 || run.files().size() < BLOCK_SIZE) {
+      out.add(run);
+    } else {
+      PrivateRuns.SHARED.append(out, run);
+    }
+  }
+
+  /**
+   * Two tests can share a long run of files that their sort donor didn't contain. Remember a few
+   * files from each such run so a later match can discover the overlap, even at a different offset.
+   * The first occurrence stays whole. On finding a partial match, split only the new run. A
+   * third run can reuse the overlap without retaining either neighbor.
+   *
+   * <p>The weak hints don't keep either the files or their metadata leases live.
+   */
+  static final class PrivateRuns {
+    private static final int SLOT_BITS = 12;
+    private static final int SAMPLE_INTERVAL = 256;
+    private static final PrivateRuns SHARED = new PrivateRuns();
+
+    private static final class Position extends WeakReference<Block> {
+      private final int index;
+
+      private Position(Block run, int index) {
+        super(run);
+        this.index = index;
+      }
+    }
+
+    private final AtomicReferenceArray<Position> recent =
+        new AtomicReferenceArray<>(1 << SLOT_BITS);
+
+    void append(ImmutableList.Builder<Block> out, Block run) {
+      int start = 0;
+      for (int i = 0; i < run.files().size(); ) {
+        var hint = recent.get(slot(run, i));
+        Block previous = hint == null ? null : hint.get();
+        if (previous == null || !matches(previous, hint.index, run, i)) {
+          i++;
+          continue;
+        }
+
+        int left = 0;
+        int right = 1;
+        while (left < hint.index
+            && i - left > start
+            && matches(previous, hint.index - left - 1, run, i - left - 1)) {
+          left++;
+        }
+        while (right < previous.files().size() - hint.index
+            && right < run.files().size() - i
+            && matches(previous, hint.index + right, run, i + right)) {
+          right++;
+        }
+        if (left + right >= BLOCK_SIZE) {
+          emitGap(out, run, start, i - left);
+          start = i + right;
+          if (left + right == previous.files().size()) {
+            out.add(previous);
+          } else {
+            // Give the overlap its own arrays. The next match at this file can reuse them.
+            Block shared = run.copyRange(i - left, start);
+            remember(shared, left);
+            out.add(shared);
+          }
+        }
+        i += right;
+      }
+      emitGap(out, run, start, run.files().size());
+    }
+
+    @SuppressWarnings("ReferenceEquality")
+    private static boolean matches(Block a, int i, Block b, int j) {
+      // Equal artifacts can have different owners, and equal metadata can have different leases.
+      return a.files().get(i) == b.files().get(j) && a.metadata().get(i) == b.metadata().get(j);
+    }
+
+    private void emitGap(ImmutableList.Builder<Block> out, Block run, int start, int end) {
+      if (start == end) {
+        return;
+      }
+      Block gap = start == 0 && end == run.files().size() ? run : run.copyRange(start, end);
+      out.add(gap);
+      if (end - start >= BLOCK_SIZE) {
+        for (int i = end - start - 1; i > 0; i -= SAMPLE_INTERVAL) {
+          remember(gap, i);
+        }
+        remember(gap, 0);
+      }
+    }
+
+    private void remember(Block run, int i) {
+      recent.set(slot(run, i), new Position(run, i));
+    }
+
+    private static int slot(Block run, int i) {
+      return (run.files().get(i).getExecPathHashCode() * 0x9e3779b9) >>> (32 - SLOT_BITS);
+    }
+  }
+
   RunfilesFiles finish(ImmutableList<Block> blocks) {
     var files = new RunfilesFiles(blocks);
     // Only the full sort publishes a hint. Its flat list splits into BLOCK_SIZE strides,
